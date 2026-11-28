@@ -80,7 +80,9 @@ export async function runCheck(m: Monitor): Promise<{ snapshot: string; schema: 
     return { snapshot: await scrapePage(m.url), schema: null };
   }
   if (m.schema) {
-    const extract = async () => canonicalJson(await extractWatched(m.url, m.watch, m.schema));
+    const previous = m.snapshot === null ? null : (JSON.parse(m.snapshot) as unknown);
+    const extract = async () =>
+      canonicalJson(keepKnownValues(await extractWatched(m.url, m.watch, m.schema), previous));
     const first = await extract();
     if (m.snapshot === null || first === m.snapshot) return { snapshot: first, schema: m.schema };
     // Looks changed. AI extraction can still read an open-ended field
@@ -102,6 +104,28 @@ function normaliseText(s: string) {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/**
+ * AI extraction sometimes comes back with a field blank that it read fine
+ * last time (a plan's "$0" price became "" and back, over and over). A blank
+ * where the last snapshot had a value is treated as a missed read, not a
+ * change, so it keeps the last value. The cost: a field that really goes
+ * blank on the page won't be reported.
+ */
+function keepKnownValues(next: unknown, prev: unknown): unknown {
+  const blank = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
+  if (blank(next) && !blank(prev) && typeof prev !== "object") return prev;
+  if (Array.isArray(next)) {
+    return next.map((v, i) => keepKnownValues(v, Array.isArray(prev) ? prev[i] : undefined));
+  }
+  if (next && typeof next === "object") {
+    const p = prev && typeof prev === "object" && !Array.isArray(prev) ? (prev as Record<string, unknown>) : {};
+    return Object.fromEntries(
+      Object.entries(next as Record<string, unknown>).map(([k, v]) => [k, keepKnownValues(v, p[k])]),
+    );
+  }
+  return next;
 }
 
 function canonicalJson(value: unknown): string {
